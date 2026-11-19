@@ -30,8 +30,9 @@ export class ReportsService {
     if (!employee) throw new NotFoundException('Empleado no encontrado');
 
     // Rango del mes en UTC (el cálculo interno agrupa por fecha local).
-    const from = new Date(Date.UTC(year, month - 1, 1));
-    const to = new Date(Date.UTC(year, month, 1));
+    // Guayaquil es UTC-5: el mes local empieza a las 05:00 UTC.
+    const from = new Date(Date.UTC(year, month - 1, 1, 5));
+    const to = new Date(Date.UTC(year, month, 1, 5));
 
     const logs = await this.prisma.attendanceLog.findMany({
       where: {

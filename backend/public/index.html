@@ -139,7 +139,8 @@
         </div>
         <div><label>Año</label><input id="year" value="2026"></div>
         <div><label>Mes</label><input id="month" value="10" min="1" max="12"></div>
-        <div><button onclick="loadReport()">Ver reporte</button><button id="downloadAllBtn" class="ghost" onclick="downloadMonthlyAll()" style="display:none">Descargar todos (CSV)</button></div>
+        <div><button onclick="loadReport()">Ver reporte</button></div>
+        <div id="allReportBox" style="display:none;flex-basis:100%;min-width:0"><div class="row" style="margin-top:6px"><div><label>Desde</label><input type="date" id="rangeFrom"></div><div><label>Hasta</label><input type="date" id="rangeTo"></div><div><button id="downloadAllBtn" class="ghost" onclick="downloadAllExcel()">Generar reporte de todos (Excel)</button></div></div></div>
       </div>
       <div class="hint">Jornada: entrada <b>08:00</b> · salida <b>17:00</b> · almuerzo 1 h.<br>
       Horas extra = (minutos antes de 08:00) + (minutos después de 17:00).</div>
@@ -334,6 +335,7 @@ async function login(){
     document.getElementById('loginCard').style.display='none';
     document.getElementById('dash').style.display='block';
     showWelcome();
+    showAdminReportBox();
     renderStats(null); await loadEmployees(); await loadReport(); startLocation();
   }catch(e){ msg('loginMsg',e.message,'err'); }
 }
@@ -404,6 +406,77 @@ async function downloadMonthlyAll(){
     URL.revokeObjectURL(link.href);
     msg('repMsg','Reporte consolidado descargado.','ok');
   }catch(error){ msg('repMsg',error.message,'err'); }
+}
+function ymd(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function showAdminReportBox(){
+  const isAdmin=user?.role==='ADMIN';
+  document.getElementById('allReportBox').style.display=isAdmin?'block':'none';
+  if(!isAdmin) return;
+  const f=document.getElementById('rangeFrom'), t=document.getElementById('rangeTo');
+  if(f.value&&t.value) return;
+  const now=new Date();
+  f.value=ymd(new Date(now.getFullYear(),now.getMonth(),1));
+  t.value=ymd(now);
+}
+function loadXlsxLib(){
+  if(window.XLSX) return Promise.resolve();
+  return new Promise((resolve,reject)=>{
+    const sc=document.createElement('script');
+    sc.src='https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+    sc.onload=resolve; sc.onerror=()=>reject(new Error('No se pudo cargar la librería de Excel. Revisa tu conexión.'));
+    document.head.appendChild(sc);
+  });
+}
+async function downloadAllExcel(){
+  if(user?.role!=='ADMIN'){ msg('repMsg','Solo los administradores pueden generar este reporte.','err'); return; }
+  const from=document.getElementById('rangeFrom').value, to=document.getElementById('rangeTo').value;
+  if(!from||!to||from>to){ msg('repMsg','Selecciona un rango de fechas válido (Desde ≤ Hasta).','err'); return; }
+  const btn=document.getElementById('downloadAllBtn'); btn.disabled=true;
+  try{
+    msg('repMsg','Generando reporte de todos los usuarios…');
+    await loadXlsxLib();
+    const employeesResponse=await authenticatedFetch('/api/v1/reports/employees');
+    const employees=await readJson(employeesResponse);
+    if(!employeesResponse.ok) throw new Error(employees.message||'No se pudieron cargar los empleados.');
+    const months=[]; let [fy,fm]=from.split('-').map(Number); const [ty,tm]=to.split('-').map(Number);
+    while(fy<ty||(fy===ty&&fm<=tm)){ months.push([fy,fm]); fm++; if(fm>12){fm=1;fy++;} }
+    const detailRows=[], summary=[], errors=[];
+    let done=0; const total=employees.length; const queue=[...employees];
+    async function worker(){
+      while(queue.length){
+        const emp=queue.shift();
+        const agg={ordinary:0,overtime:0,worked:0,days:0};
+        for(const [y,m] of months){
+          try{
+            const r=await authenticatedFetch('/api/v1/reports/monthly/'+emp.id+'?year='+y+'&month='+m);
+            const rep=await readJson(r);
+            if(!r.ok) throw new Error(rep.message||'Error');
+            for(const d of (rep.detail||[])){
+              if(d.date<from||d.date>to) continue;
+              agg.days++; agg.ordinary+=d.ordinaryMinutes||0; agg.overtime+=d.overtimeMinutes||0;
+              if(d.status==='COMPLETE') agg.worked++;
+              detailRows.push([emp.cedula,emp.name,emp.role,d.date,d.entryTime||'',d.exitTime||'',formatMinutes(d.ordinaryMinutes),d.ordinaryMinutes||0,formatMinutes(d.overtimeMinutes),d.overtimeMinutes||0,d.status]);
+            }
+          }catch(e){ errors.push(emp.name+': '+e.message); }
+        }
+        summary.push([emp.cedula,emp.name,emp.role,agg.days,agg.worked,formatMinutes(agg.ordinary),agg.ordinary,formatMinutes(agg.overtime),agg.overtime]);
+        done++; msg('repMsg','Generando reporte… '+done+'/'+total+' usuarios');
+      }
+    }
+    await Promise.all([worker(),worker(),worker()]);
+    detailRows.sort((a,b)=>String(a[1]).localeCompare(String(b[1]))||String(a[3]).localeCompare(String(b[3])));
+    summary.sort((a,b)=>String(a[1]).localeCompare(String(b[1])));
+    const wb=XLSX.utils.book_new();
+    const ws1=XLSX.utils.aoa_to_sheet([['Cédula','Empleado','Rol','Fecha','Hora entrada','Hora salida','Horas ordinarias','Minutos ordinarios','Horas extra','Minutos extra','Estado'],...detailRows]);
+    ws1['!cols']=[{wch:12},{wch:30},{wch:10},{wch:12},{wch:13},{wch:13},{wch:16},{wch:16},{wch:14},{wch:13},{wch:12}];
+    XLSX.utils.book_append_sheet(wb,ws1,'Entradas y salidas');
+    const ws2=XLSX.utils.aoa_to_sheet([['Cédula','Empleado','Rol','Días con marcas','Días completos','Horas ordinarias','Minutos ordinarios','Horas extra','Minutos extra'],...summary]);
+    ws2['!cols']=[{wch:12},{wch:30},{wch:10},{wch:16},{wch:15},{wch:16},{wch:16},{wch:14},{wch:13}];
+    XLSX.utils.book_append_sheet(wb,ws2,'Resumen');
+    XLSX.writeFile(wb,'reporte-asistencia-'+from+'_a_'+to+'.xlsx');
+    msg('repMsg',errors.length?'Reporte descargado con '+errors.length+' error(es): '+errors.slice(0,3).join(' | '):'Reporte descargado: '+total+' usuarios, '+detailRows.length+' registros diarios.',errors.length?'err':'ok');
+  }catch(error){ msg('repMsg',error.message,'err'); }
+  finally{ btn.disabled=false; }
 }
 async function loadEmployees(){
   if(user?.role!=='ADMIN') return;
@@ -513,7 +586,7 @@ async function restoreSession(){
   const employeeSelect=document.getElementById('emp');
   if(user.role==='EMPLOYEE'){ employeeSelect.value=user.id; employeeSelect.disabled=true; }
   renderStats(null);
-  document.getElementById('downloadAllBtn').style.display=user?.role==='ADMIN'?'inline-block':'none';
+  showAdminReportBox();
   await loadEmployees();
   await loadReport();
   startLocation();
