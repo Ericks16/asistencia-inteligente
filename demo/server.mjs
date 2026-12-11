@@ -111,6 +111,18 @@ const requestHandler = async (req, res) => {
       return send(res, 404, { message: 'Mascota no encontrada' });
     }
 
+    // Archivos estáticos del front (favicon, generador de Excel, logo del Excel).
+    const STATIC = {
+      '/favicon.png': 'image/png',
+      '/favicon.ico': 'image/x-icon',
+      '/excel-logo.png': 'image/png',
+      '/excel-asistencia.js': 'text/javascript; charset=utf-8',
+    };
+    if (method === 'GET' && STATIC[path]) {
+      if (await servePublic(res, path.slice(1), STATIC[path])) return;
+      return send(res, 404, { message: 'Archivo no encontrado' });
+    }
+
     if (method === 'GET' && path === '/api/v1/health') {
       send(res, 200, { status: 'ok', database: 'memory' });
       return;
