@@ -140,7 +140,21 @@
         <div><label>Año</label><input id="year" value="2026"></div>
         <div><label>Mes</label><input id="month" value="10" min="1" max="12"></div>
         <div><button onclick="loadReport()">Ver reporte</button></div>
-        <div id="allReportBox" style="display:none;flex-basis:100%;min-width:0"><div class="row" style="margin-top:6px"><div><label>Desde</label><input type="date" id="rangeFrom"></div><div><label>Hasta</label><input type="date" id="rangeTo"></div><div><button id="downloadAllBtn" class="ghost" onclick="downloadAllExcel()">Generar reporte de todos (Excel)</button></div></div></div>
+        <div id="allReportBox" style="display:none;flex-basis:100%;min-width:0">
+          <h3 style="margin:14px 0 4px">Control de asistencia en Excel (todas las personas)</h3>
+          <div class="hint" style="margin-top:0">Genera un libro con <b>una hoja por mes</b> y un bloque por persona (entradas, salidas, horas de ley, favor empleado / empresa, totales y valor de horas extra).</div>
+          <div class="row" style="margin-top:6px">
+            <div><label>Mes desde</label><input type="month" id="rangeFrom"></div>
+            <div><label>Mes hasta</label><input type="month" id="rangeTo"></div>
+            <div><label>Sueldo base (USD)</label><input type="number" id="xlSalary" value="482" min="0" step="0.01" style="width:110px"></div>
+            <div><label>Horas al mes</label><input type="number" id="xlHours" value="240" min="1" style="width:90px"></div>
+          </div>
+          <div class="row" style="margin-top:6px">
+            <div style="flex:1;min-width:260px"><label>Feriados adicionales (AAAA-MM-DD, separados por coma)</label><input id="xlHolidays" placeholder="2026-11-20, 2026-12-06" style="width:100%"></div>
+            <div><button id="downloadAllBtn" class="ghost" onclick="downloadAllExcel()">Generar control de asistencia (Excel)</button></div>
+          </div>
+          <div class="hint">Los feriados nacionales de Ecuador (1 ene, Carnaval, Viernes Santo, 1 y 24 may, 10 ago, 9 oct, 2 y 3 nov, 25 dic) se marcan solos. Agrega aquí los feriados locales o los trasladados.</div>
+        </div>
       </div>
       <div class="hint">Jornada: entrada <b>08:00</b> · salida <b>17:00</b> · almuerzo 1 h.<br>
       Horas extra = (minutos antes de 08:00) + (minutos después de 17:00).</div>
@@ -413,68 +427,79 @@ function showAdminReportBox(){
   document.getElementById('allReportBox').style.display=isAdmin?'block':'none';
   if(!isAdmin) return;
   const f=document.getElementById('rangeFrom'), t=document.getElementById('rangeTo');
-  if(f.value&&t.value) return;
-  const now=new Date();
-  f.value=ymd(new Date(now.getFullYear(),now.getMonth(),1));
-  t.value=ymd(now);
+  if(!f.value||!t.value){
+    const now=new Date(), cur=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
+    f.value=cur; t.value=cur;
+  }
+  const h=document.getElementById('xlHolidays');
+  if(!h.value) h.value=localStorage.getItem('asistencia_extra_holidays')||'';
 }
-function loadXlsxLib(){
-  if(window.XLSX) return Promise.resolve();
+function loadScriptOnce(src,test,errorMessage){
+  if(test()) return Promise.resolve();
   return new Promise((resolve,reject)=>{
     const sc=document.createElement('script');
-    sc.src='https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
-    sc.onload=resolve; sc.onerror=()=>reject(new Error('No se pudo cargar la librería de Excel. Revisa tu conexión.'));
+    sc.src=src; sc.onload=resolve; sc.onerror=()=>reject(new Error(errorMessage));
     document.head.appendChild(sc);
   });
+}
+function loadExcelLibs(){
+  return Promise.all([
+    loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js',()=>window.ExcelJS,'No se pudo cargar la librería de Excel. Revisa tu conexión.'),
+    loadScriptOnce('/excel-asistencia.js?v=1',()=>window.AsistenciaExcel,'No se pudo cargar el generador del Excel.'),
+  ]);
 }
 async function downloadAllExcel(){
   if(user?.role!=='ADMIN'){ msg('repMsg','Solo los administradores pueden generar este reporte.','err'); return; }
   const from=document.getElementById('rangeFrom').value, to=document.getElementById('rangeTo').value;
-  if(!from||!to||from>to){ msg('repMsg','Selecciona un rango de fechas válido (Desde ≤ Hasta).','err'); return; }
+  if(!from||!to||from>to){ msg('repMsg','Selecciona un rango de meses válido (Mes desde ≤ Mes hasta).','err'); return; }
+  const salary=Number(document.getElementById('xlSalary').value), monthlyHours=Number(document.getElementById('xlHours').value);
+  if(!(salary>0)||!(monthlyHours>0)){ msg('repMsg','El sueldo base y las horas al mes deben ser mayores que cero.','err'); return; }
+  const holidaysText=document.getElementById('xlHolidays').value.trim();
+  const extraHolidays=holidaysText?holidaysText.split(/[\s,;]+/).filter(Boolean):[];
+  const badDate=extraHolidays.find(d=>!/^\d{4}-\d{2}-\d{2}$/.test(d)||isNaN(new Date(d+'T00:00:00Z')));
+  if(badDate){ msg('repMsg','Feriado inválido: "'+badDate+'". Usa el formato AAAA-MM-DD.','err'); return; }
+  localStorage.setItem('asistencia_extra_holidays',extraHolidays.join(', '));
+  const months=(await loadExcelLibs(),AsistenciaExcel.monthRange(from,to));
+  if(months.length>24){ msg('repMsg','El rango máximo es de 24 meses.','err'); return; }
   const btn=document.getElementById('downloadAllBtn'); btn.disabled=true;
   try{
-    msg('repMsg','Generando reporte de todos los usuarios…');
-    await loadXlsxLib();
+    msg('repMsg','Generando control de asistencia…');
     const employeesResponse=await authenticatedFetch('/api/v1/reports/employees');
     const employees=await readJson(employeesResponse);
     if(!employeesResponse.ok) throw new Error(employees.message||'No se pudieron cargar los empleados.');
-    const months=[]; let [fy,fm]=from.split('-').map(Number); const [ty,tm]=to.split('-').map(Number);
-    while(fy<ty||(fy===ty&&fm<=tm)){ months.push([fy,fm]); fm++; if(fm>12){fm=1;fy++;} }
-    const detailRows=[], summary=[], errors=[];
-    let done=0; const total=employees.length; const queue=[...employees];
+    const people=employees.map(e=>({name:String(e.name||e.cedula).toUpperCase(),cedula:e.cedula,role:e.role,days:{}}));
+    const errors=[]; const tasks=[]; let done=0;
+    people.forEach((p,i)=>months.forEach(({year,month})=>tasks.push({p,id:employees[i].id,year,month})));
     async function worker(){
-      while(queue.length){
-        const emp=queue.shift();
-        const agg={ordinary:0,overtime:0,worked:0,days:0};
-        for(const [y,m] of months){
-          try{
-            const r=await authenticatedFetch('/api/v1/reports/monthly/'+emp.id+'?year='+y+'&month='+m);
-            const rep=await readJson(r);
-            if(!r.ok) throw new Error(rep.message||'Error');
-            for(const d of (rep.detail||[])){
-              if(d.date<from||d.date>to) continue;
-              agg.days++; agg.ordinary+=d.ordinaryMinutes||0; agg.overtime+=d.overtimeMinutes||0;
-              if(d.status==='COMPLETE') agg.worked++;
-              detailRows.push([emp.cedula,emp.name,emp.role,d.date,d.entryTime||'',d.exitTime||'',formatMinutes(d.ordinaryMinutes),d.ordinaryMinutes||0,formatMinutes(d.overtimeMinutes),d.overtimeMinutes||0,d.status]);
-            }
-          }catch(e){ errors.push(emp.name+': '+e.message); }
-        }
-        summary.push([emp.cedula,emp.name,emp.role,agg.days,agg.worked,formatMinutes(agg.ordinary),agg.ordinary,formatMinutes(agg.overtime),agg.overtime]);
-        done++; msg('repMsg','Generando reporte… '+done+'/'+total+' usuarios');
+      while(tasks.length){
+        const t=tasks.shift();
+        try{
+          const r=await authenticatedFetch('/api/v1/reports/monthly/'+t.id+'?year='+t.year+'&month='+t.month);
+          const rep=await readJson(r);
+          if(!r.ok) throw new Error(rep.message||'Error');
+          for(const d of (rep.detail||[])) t.p.days[d.date]={entry:d.entryTime,exit:d.exitTime,status:d.status};
+        }catch(e){ errors.push(t.p.name+' ('+t.month+'/'+t.year+'): '+e.message); }
+        done++; msg('repMsg','Leyendo marcas… '+done+'/'+(done+tasks.length));
       }
     }
+    const total=tasks.length;
     await Promise.all([worker(),worker(),worker()]);
-    detailRows.sort((a,b)=>String(a[1]).localeCompare(String(b[1]))||String(a[3]).localeCompare(String(b[3])));
-    summary.sort((a,b)=>String(a[1]).localeCompare(String(b[1])));
-    const wb=XLSX.utils.book_new();
-    const ws1=XLSX.utils.aoa_to_sheet([['Cédula','Empleado','Rol','Fecha','Hora entrada','Hora salida','Horas ordinarias','Minutos ordinarios','Horas extra','Minutos extra','Estado'],...detailRows]);
-    ws1['!cols']=[{wch:12},{wch:30},{wch:10},{wch:12},{wch:13},{wch:13},{wch:16},{wch:16},{wch:14},{wch:13},{wch:12}];
-    XLSX.utils.book_append_sheet(wb,ws1,'Entradas y salidas');
-    const ws2=XLSX.utils.aoa_to_sheet([['Cédula','Empleado','Rol','Días con marcas','Días completos','Horas ordinarias','Minutos ordinarios','Horas extra','Minutos extra'],...summary]);
-    ws2['!cols']=[{wch:12},{wch:30},{wch:10},{wch:16},{wch:15},{wch:16},{wch:16},{wch:14},{wch:13}];
-    XLSX.utils.book_append_sheet(wb,ws2,'Resumen');
-    XLSX.writeFile(wb,'reporte-asistencia-'+from+'_a_'+to+'.xlsx');
-    msg('repMsg',errors.length?'Reporte descargado con '+errors.length+' error(es): '+errors.slice(0,3).join(' | '):'Reporte descargado: '+total+' usuarios, '+detailRows.length+' registros diarios.',errors.length?'err':'ok');
+    if(errors.length) throw new Error('No se pudo leer toda la información, por eso no se generó el archivo: '+errors.slice(0,3).join(' | '));
+    msg('repMsg','Armando el Excel…');
+    let logo=null;
+    try{ const lr=await fetch('/excel-logo.png'); if(lr.ok) logo=await lr.arrayBuffer(); }catch(_){}
+    const today=ymd(new Date());
+    const {workbook,summary}=AsistenciaExcel.buildWorkbook(ExcelJS,{months,people,extraHolidays,salary,monthlyHours,today,logo});
+    const buffer=await workbook.xlsx.writeBuffer();
+    const label=months.length===1?AsistenciaExcel.MESES[months[0].month-1]+' '+months[0].year
+      :AsistenciaExcel.MESES[months[0].month-1]+' '+months[0].year+' A '+AsistenciaExcel.MESES[months[months.length-1].month-1]+' '+months[months.length-1].year;
+    const blob=new Blob([buffer],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(blob); link.download='HORAS EXTRAS '+label+'.xlsx';
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+    const nPeople=summary.length?summary[0].summary.length:0;
+    msg('repMsg','Excel generado: '+months.length+' hoja(s) · '+nPeople+' persona(s) por hoja. Se abrió la descarga «'+link.download+'».','ok');
   }catch(error){ msg('repMsg',error.message,'err'); }
   finally{ btn.disabled=false; }
 }

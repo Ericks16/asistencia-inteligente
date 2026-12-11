@@ -22,7 +22,8 @@ geolocalización anti-fraude y cálculo automático de horas extras.
 asistencia-inteligente/
 ├── docs/
 │   ├── 01-arquitectura.md      # Diagramas de bloques + flujo de datos seguro
-│   └── 02-seguridad.md         # Estrategia anti-manipulación / anti-suplantación / anti-GPS
+│   ├── 02-seguridad.md         # Estrategia anti-manipulación / anti-suplantación / anti-GPS
+│   └── 03-guia-de-uso.md       # Guía de uso: marcar asistencia y generar el Excel de control
 ├── openapi/
 │   └── openapi.yaml            # Especificación OpenAPI 3.1 (endpoints REST)
 └── backend/
@@ -44,6 +45,8 @@ asistencia-inteligente/
         ├── admin/              # Corrección de asistencias (solo ADMIN)
         └── audit/              # Auditoría append-only (hash encadenado)
 ```
+
+> **Guía de uso completa:** [`docs/03-guia-de-uso.md`](docs/03-guia-de-uso.md) (incluye cómo generar el Excel de control de asistencia por meses).
 
 ## Reglas de negocio (jornada)
 
